@@ -59,6 +59,7 @@ class TincVpnService : VpnService() {
   private val connectivityChangeReceiver = ConnectivityChangeReceiver
   private val serviceScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
   private val vpnMutex = Mutex()
+  private var strictFilterGuard: StrictSplitTunnelGuard? = null
 
   override fun onDestroy() {
     serviceScope.launch {
@@ -196,12 +197,30 @@ class TincVpnService : VpnService() {
       )
     }
 
+    // Strict split-tunnel: only when per-app rules are present.
+    // When the guard is null the daemon receives no StrictFilterSocket option
+    // and performs no filtering (identical to previous behaviour).
+    strictFilterGuard?.stop()
+    strictFilterGuard = StrictSplitTunnelGuard.createIfNeeded(
+      this,
+      interfaceCfg.allowedApplications,
+      interfaceCfg.disallowedApplications,
+      interfaceCfg.strictSplitTunneling,
+    )
+    strictFilterGuard?.start(serviceScope)
+
     val serverSocket = LocalServerSocket(DEVICE_FD_ABSTRACT_SOCKET)
     serviceScope.launch { serveDeviceFd(serverSocket, deviceFd) }
 
     val daemonJob = serviceScope.launch(Dispatchers.IO) {
       try {
-        Tincd.start(netName, DEVICE_FD_ABSTRACT_SOCKET, privateKeys.first, privateKeys.second)
+        Tincd.start(
+          netName,
+          DEVICE_FD_ABSTRACT_SOCKET,
+          privateKeys.first,
+          privateKeys.second,
+          strictFilterSocket = strictFilterGuard?.socketName,
+        )
       } catch (e: CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -255,6 +274,9 @@ class TincVpnService : VpnService() {
 
   private suspend fun stopVpnInternal() {
     log.info("Stopping any running tinc daemon.")
+
+    strictFilterGuard?.stop()
+    strictFilterGuard = null
 
     connectivityChangeReceiver.unregisterWatcher()
 

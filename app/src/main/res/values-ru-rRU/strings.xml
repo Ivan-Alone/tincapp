@@ -92,6 +92,8 @@
     <string name="status_network_info_allowed_applications_label">Разрешенные приложения</string>
     <string name="status_network_info_disallowed_applications_label">Запрещенные приложения</string>
     <string name="status_network_info_allow_bypass_label">Разрешить обход</string>
+    <string name="status_network_info_strict_split_tunneling_active">активен</string>
+    <string name="status_network_info_strict_split_tunneling_inactive">неактивен</string>
     <string name="status_activity_title_node_list">Узлы</string>
     <string name="status_node_reachability_unreachable">недостижимо</string>
     <string name="status_node_reachability_this_node">этот узел</string>

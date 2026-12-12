@@ -19,8 +19,8 @@
 -->
 
 <resources>
-	<string name="app_name" translatable="false">Tinc Mesh VPN</string>
-	<string name="app_launcher_name" translatable="false">Tinc</string>
+	<string name="app_name" translatable="false">Tinc Mesh VPN (Secure)</string>
+	<string name="app_launcher_name" translatable="false">TincVPN (Secure)</string>
 	<string name="app_doc_url_format" translatable="false">https://tincapp.euxane.eu/%1$s</string>
 
 	<!-- generic strings -->
@@ -163,6 +163,14 @@
 	<string name="status_network_info_value_yes" translatable="false">@string/generic_yes</string>
 	<string name="status_network_info_value_no" translatable="false">@string/generic_no</string>
 	<string name="status_network_info_value_none" translatable="false">@string/generic_none</string>
+
+	<string name="status_network_info_strict_split_tunneling_label">Strict Split Tunneling</string>
+	<string name="status_network_info_strict_split_tunneling_auto">auto</string>
+	<string name="status_network_info_strict_split_tunneling_on">on</string>
+	<string name="status_network_info_strict_split_tunneling_off">off</string>
+	<string name="status_network_info_strict_split_tunneling_active">active</string>
+	<string name="status_network_info_strict_split_tunneling_inactive">inactive</string>
+	<string name="status_network_info_strict_split_tunneling_format">%1$s (%2$s)</string>
 
 	<string name="status_activity_title_node_list">Nodes</string>
 	<string name="status_activity_title_topology">Topology</string>

@@ -25,7 +25,17 @@ import java.io.File
  * @author euxane
  */
 object Tincd {
-  suspend fun start(netName: String, device: String, ed25519PrivateKey: File? = null, rsaPrivateKey: File? = null) {
+  /**
+   * @param strictFilterSocket abstract socket name (without leading @) used by the
+   *   strict split-tunnel filter. Null disables the filter in the daemon entirely.
+   */
+  suspend fun start(
+    netName: String,
+    device: String,
+    ed25519PrivateKey: File? = null,
+    rsaPrivateKey: File? = null,
+    strictFilterSocket: String? = null,
+  ) {
     Executor.callSuspend(Command(AppPaths.tincd().absolutePath)
       .withOption("no-detach")
       .withOption("config", AppPaths.confDir(netName).absolutePath)
@@ -33,6 +43,10 @@ object Tincd {
       .withOption("logfile", AppPaths.logFile(netName).absolutePath)
       .withOption("option", "DeviceType=fd")
       .withOption("option", "Device=@$device")
+      .apply {
+        if (strictFilterSocket != null)
+          withOption("option", "StrictFilterSocket=@$strictFilterSocket")
+      }
       .apply { if (ed25519PrivateKey != null) withOption("option", "Ed25519PrivateKeyFile=${ed25519PrivateKey.absolutePath}") }
       .apply { if (rsaPrivateKey != null) withOption("option", "PrivateKeyFile=${rsaPrivateKey.absolutePath}") }
     )

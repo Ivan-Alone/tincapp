@@ -34,12 +34,12 @@ android {
   compileSdk 37
 
   defaultConfig {
-    applicationId 'org.pacien.tincapp'
+    applicationId 'ru.ivan_alone.tincappfork.v0_48'
     minSdk 24
     targetSdk 37
     multiDexEnabled true
     versionCode 48
-    versionName '0.48'
+    versionName '0.48-3'
     testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     ndk {
       abiFilters 'x86', 'x86_64', 'armeabi-v7a', 'arm64-v8a'
