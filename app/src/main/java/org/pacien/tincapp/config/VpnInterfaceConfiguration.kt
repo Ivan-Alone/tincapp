@@ -31,6 +31,30 @@ import org.pacien.tincapp.extensions.Java.applyIgnoringException
 import java.io.File
 
 /**
+ * Controls the userspace strict split-tunnel filter that blocks apps from
+ * pushing traffic into the TUN via SO_BINDTODEVICE when they are not allowed
+ * by per-app routing rules.
+ *
+ * - [AUTO]: enable the filter only when AllowApplication / DisallowApplication
+ *   lists are non-empty (default).
+ * - [ON]: always enable the filter (every connection owner is checked; unknown
+ *   owners are dropped).
+ * - [OFF]: never enable the filter, even when per-app lists are present.
+ */
+enum class StrictSplitTunnelingMode {
+  AUTO, ON, OFF;
+
+  companion object {
+    fun fromConfig(value: String?): StrictSplitTunnelingMode = when (value?.trim()?.lowercase()) {
+      null, "", "auto", "perapp", "per-app", "default" -> AUTO
+      "on", "force", "yes", "true", "1" -> ON
+      "off", "disable", "disabled", "no", "false", "0" -> OFF
+      else -> AUTO
+    }
+  }
+}
+
+/**
  * @author euxane
  */
 data class VpnInterfaceConfiguration(val addresses: List<CidrAddress> = emptyList(),
@@ -42,7 +66,8 @@ data class VpnInterfaceConfiguration(val addresses: List<CidrAddress> = emptyLis
                                      val allowedFamilies: List<Int> = emptyList(),
                                      val allowBypass: Boolean = false,
                                      val mtu: Int? = null,
-                                     val reconnectOnNetworkChange: Boolean = true) {
+                                     val reconnectOnNetworkChange: Boolean = true,
+                                     val strictSplitTunneling: StrictSplitTunnelingMode = StrictSplitTunnelingMode.AUTO) {
   companion object {
     private const val KEY_ADDRESSES = "Address"
     private const val KEY_ROUTES = "Route"
@@ -54,6 +79,7 @@ data class VpnInterfaceConfiguration(val addresses: List<CidrAddress> = emptyLis
     private const val KEY_ALLOW_BYPASS = "AllowBypass"
     private const val KEY_MTU = "MTU"
     private const val KEY_RECONNECT_ON_NETWORK_CHANGE = "ReconnectOnNetworkChange"
+    private const val KEY_STRICT_SPLIT_TUNNELING = "StrictSplitTunneling"
 
     private const val INVITATION_KEY_ADDRESSES = "Ifconfig"
     private const val INVITATION_KEY_ROUTES = "Route"
@@ -69,7 +95,8 @@ data class VpnInterfaceConfiguration(val addresses: List<CidrAddress> = emptyLis
       c.getIntList(KEY_ALLOWED_FAMILIES),
       c.getBoolean(KEY_ALLOW_BYPASS, false),
       c.getInteger(KEY_MTU, null),
-      c.getBoolean(KEY_RECONNECT_ON_NETWORK_CHANGE, true))
+      c.getBoolean(KEY_RECONNECT_ON_NETWORK_CHANGE, true),
+      StrictSplitTunnelingMode.fromConfig(c.getString(KEY_STRICT_SPLIT_TUNNELING, null)))
 
     fun fromInvitation(f: File) = fromInvitation(Configurations().properties(f))
     private fun fromInvitation(c: Configuration) = VpnInterfaceConfiguration(

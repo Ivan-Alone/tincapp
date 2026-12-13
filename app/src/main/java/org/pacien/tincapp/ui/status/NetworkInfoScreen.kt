@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import org.pacien.tincapp.R
 import org.pacien.tincapp.config.CidrAddress
+import org.pacien.tincapp.config.StrictSplitTunnelingMode
 import org.pacien.tincapp.config.VpnInterfaceConfiguration
 import org.pacien.tincapp.context.App
 import org.pacien.tincapp.ui.common.SectionTitle
@@ -112,6 +113,13 @@ fun NetworkInfoScreen(
         }
 
         item {
+          ListBlock(
+            title = stringResource(R.string.status_network_info_strict_split_tunneling_label),
+            content = strictSplitTunnelingStatusText(vpnInterfaceConfiguration, resources)
+          )
+        }
+
+        item {
             SectionTitle(text = stringResource(R.string.status_activity_title_node_list))
         }
 
@@ -143,6 +151,33 @@ fun NetworkInfoScreen(
             }
         }
     }
+}
+
+
+private fun strictSplitTunnelingStatusText(
+  cfg: VpnInterfaceConfiguration,
+  resources: Resources,
+): String {
+  val hasPerApp = cfg.allowedApplications.isNotEmpty() || cfg.disallowedApplications.isNotEmpty()
+  val active = when (cfg.strictSplitTunneling) {
+    StrictSplitTunnelingMode.OFF -> false
+    StrictSplitTunnelingMode.ON -> true
+    StrictSplitTunnelingMode.AUTO -> hasPerApp
+  }
+  val modeLabel = when (cfg.strictSplitTunneling) {
+    StrictSplitTunnelingMode.AUTO -> resources.getString(R.string.status_network_info_strict_split_tunneling_auto)
+    StrictSplitTunnelingMode.ON -> resources.getString(R.string.status_network_info_strict_split_tunneling_on)
+    StrictSplitTunnelingMode.OFF -> resources.getString(R.string.status_network_info_strict_split_tunneling_off)
+  }
+  val activeLabel = resources.getString(
+    if (active) R.string.status_network_info_strict_split_tunneling_active
+    else R.string.status_network_info_strict_split_tunneling_inactive
+  )
+  return resources.getString(
+    R.string.status_network_info_strict_split_tunneling_format,
+    modeLabel,
+    activeLabel,
+  )
 }
 
 fun formatNetInfoList(list: List<Any>?, resources: Resources = App.getResources()) = when {

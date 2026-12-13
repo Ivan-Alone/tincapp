@@ -1,0 +1,346 @@
+--- a/src/fd_device.c
++++ b/src/fd_device.c
+@@ -24,6 +24,12 @@
+ 
+ #ifdef HAVE_SYS_UN_H
+ #include <sys/un.h>
++#include <arpa/inet.h>
++#include <netinet/in.h>
++#include <netinet/ip.h>
++#include <netinet/ip6.h>
++#include <netinet/udp.h>
++#include <netinet/tcp.h>
+ 
+ #include "conf.h"
+ #include "device.h"
+@@ -38,6 +44,253 @@
+ 	struct sockaddr_un addr;
+ };
+ 
++static struct unix_socket_addr parse_socket_addr(const char *path);
++
++/* ---- Strict split-tunnel filter (Android) -------------------------------- */
++
++#define STRICT_FILTER_PROTO_VERSION 1
++#define STRICT_FILTER_CACHE_SIZE    8192
++#define STRICT_FILTER_REQ_SIZE      40
++#define STRICT_FILTER_PROBE_MAX     16
++
++struct strict_filter_key {
++	uint8_t  protocol;
++	uint8_t  family;
++	uint16_t src_port;
++	uint16_t dst_port;
++	uint8_t  src_addr[16];
++	uint8_t  dst_addr[16];
++};
++
++struct strict_filter_entry {
++	struct strict_filter_key key;
++	bool allow;
++	bool used;
++	uint32_t last_seen; /* higher = more recent (LRU clock) */
++};
++
++static int strict_filter_fd = -1;
++static struct strict_filter_entry *strict_filter_cache = NULL;
++static uint32_t strict_filter_clock = 1;
++static bool strict_filter_enabled = false;
++
++static uint32_t strict_filter_hash(const struct strict_filter_key *k) {
++	uint32_t h = k->protocol;
++	h = h * 31u + k->family;
++	h = h * 31u + k->src_port;
++	h = h * 31u + k->dst_port;
++	for(int i = 0; i < 16; i++) {
++		h = h * 31u + k->src_addr[i];
++		h = h * 31u + k->dst_addr[i];
++	}
++	return h;
++}
++
++static bool strict_filter_key_eq(const struct strict_filter_key *a, const struct strict_filter_key *b) {
++	return a->protocol == b->protocol
++	       && a->family == b->family
++	       && a->src_port == b->src_port
++	       && a->dst_port == b->dst_port
++	       && !memcmp(a->src_addr, b->src_addr, 16)
++	       && !memcmp(a->dst_addr, b->dst_addr, 16);
++}
++
++static bool strict_filter_query_java(const struct strict_filter_key *key) {
++	uint8_t req[STRICT_FILTER_REQ_SIZE];
++	uint8_t resp;
++
++	if(strict_filter_fd < 0)
++		return false;
++
++	memset(req, 0, sizeof(req));
++	req[0] = STRICT_FILTER_PROTO_VERSION;
++	req[1] = key->protocol;
++	req[2] = key->family;
++	req[4] = (key->src_port >> 8) & 0xff;
++	req[5] = key->src_port & 0xff;
++	req[6] = (key->dst_port >> 8) & 0xff;
++	req[7] = key->dst_port & 0xff;
++	memcpy(req + 8, key->src_addr, 16);
++	memcpy(req + 24, key->dst_addr, 16);
++
++	if(write(strict_filter_fd, req, sizeof(req)) != (ssize_t)sizeof(req)) {
++		logger(DEBUG_ALWAYS, LOG_ERR, "Strict filter: write to Java failed: %s", strerror(errno));
++		close(strict_filter_fd);
++		strict_filter_fd = -1;
++		return false;
++	}
++
++	if(read(strict_filter_fd, &resp, 1) != 1) {
++		logger(DEBUG_ALWAYS, LOG_ERR, "Strict filter: read from Java failed: %s", strerror(errno));
++		close(strict_filter_fd);
++		strict_filter_fd = -1;
++		return false;
++	}
++
++	return resp != 0;
++}
++
++/*
++ * LRU-ish open-addressing cache (8192 slots).
++ * On hit: bump last_seen.
++ * On miss: query Java, then store in first free probe slot, or replace the
++ * least-recently-used entry within the probe window.
++ */
++static bool strict_filter_allow(const struct strict_filter_key *key) {
++	uint32_t h = strict_filter_hash(key);
++	struct strict_filter_entry *e;
++	int free_idx = -1;
++	int lru_idx = -1;
++	uint32_t lru_seen = 0xffffffffu;
++
++	for(int i = 0; i < STRICT_FILTER_PROBE_MAX; i++) {
++		int idx = (int)((h + (uint32_t)i) % STRICT_FILTER_CACHE_SIZE);
++		e = &strict_filter_cache[idx];
++
++		if(!e->used) {
++			if(free_idx < 0)
++				free_idx = idx;
++			continue;
++		}
++
++		if(strict_filter_key_eq(&e->key, key)) {
++			e->last_seen = ++strict_filter_clock;
++			return e->allow;
++		}
++
++		if(e->last_seen < lru_seen) {
++			lru_seen = e->last_seen;
++			lru_idx = idx;
++		}
++	}
++
++	bool allow = strict_filter_query_java(key);
++
++	int idx = free_idx >= 0 ? free_idx : lru_idx;
++	if(idx < 0)
++		return allow;
++
++	e = &strict_filter_cache[idx];
++	e->key = *key;
++	e->allow = allow;
++	e->used = true;
++	e->last_seen = ++strict_filter_clock;
++	return allow;
++}
++
++static bool strict_filter_extract_key(const uint8_t *ip, int len, struct strict_filter_key *key) {
++	memset(key, 0, sizeof(*key));
++
++	if(len < 1)
++		return false;
++
++	int version = ip[0] >> 4;
++
++	if(version == 4) {
++		if(len < 20)
++			return false;
++		const struct iphdr *iph = (const struct iphdr *)ip;
++		key->family = 4;
++		key->protocol = iph->protocol;
++		memcpy(key->src_addr, &iph->saddr, 4);
++		memcpy(key->dst_addr, &iph->daddr, 4);
++
++		int ihl = iph->ihl * 4;
++		if(len < ihl)
++			return false;
++
++		if(key->protocol == IPPROTO_TCP || key->protocol == IPPROTO_UDP) {
++			if(len < ihl + 4)
++				return false;
++			const uint16_t *ports = (const uint16_t *)(ip + ihl);
++			key->src_port = ntohs(ports[0]);
++			key->dst_port = ntohs(ports[1]);
++		}
++		return true;
++	}
++
++	if(version == 6) {
++		if(len < 40)
++			return false;
++		const struct ip6_hdr *ip6 = (const struct ip6_hdr *)ip;
++		key->family = 6;
++		key->protocol = ip6->ip6_nxt;
++		memcpy(key->src_addr, &ip6->ip6_src, 16);
++		memcpy(key->dst_addr, &ip6->ip6_dst, 16);
++
++		if(key->protocol == IPPROTO_TCP || key->protocol == IPPROTO_UDP) {
++			if(len < 40 + 4)
++				return false;
++			const uint16_t *ports = (const uint16_t *)(ip + 40);
++			key->src_port = ntohs(ports[0]);
++			key->dst_port = ntohs(ports[1]);
++		}
++		return true;
++	}
++
++	return false;
++}
++
++static bool setup_strict_filter(void) {
++	char *socket_path = NULL;
++
++	if(!get_config_string(lookup_config(config_tree, "StrictFilterSocket"), &socket_path))
++		return true; /* not configured → filter disabled */
++
++	if(!socket_path || !*socket_path)
++		return true;
++
++	strict_filter_cache = calloc(STRICT_FILTER_CACHE_SIZE, sizeof(*strict_filter_cache));
++	if(!strict_filter_cache) {
++		logger(DEBUG_ALWAYS, LOG_ERR, "Strict filter: out of memory for cache");
++		return false;
++	}
++
++	strict_filter_clock = 1;
++
++	struct unix_socket_addr sa = parse_socket_addr(socket_path);
++	if(sa.size == 0) {
++		free(strict_filter_cache);
++		strict_filter_cache = NULL;
++		return false;
++	}
++
++	strict_filter_fd = socket(PF_UNIX, SOCK_STREAM, 0);
++	if(strict_filter_fd < 0) {
++		logger(DEBUG_ALWAYS, LOG_ERR, "Strict filter: could not create socket: %s", strerror(errno));
++		free(strict_filter_cache);
++		strict_filter_cache = NULL;
++		return false;
++	}
++
++	if(connect(strict_filter_fd, (struct sockaddr *)&sa.addr, sa.size) < 0) {
++		logger(DEBUG_ALWAYS, LOG_ERR, "Strict filter: could not connect to %s: %s", socket_path, strerror(errno));
++		close(strict_filter_fd);
++		strict_filter_fd = -1;
++		free(strict_filter_cache);
++		strict_filter_cache = NULL;
++		return false;
++	}
++
++	strict_filter_enabled = true;
++	logger(DEBUG_ALWAYS, LOG_INFO, "Strict split-tunnel filter enabled (socket %s, LRU cache %d).",
++	       socket_path, STRICT_FILTER_CACHE_SIZE);
++	return true;
++}
++
++static void close_strict_filter(void) {
++	if(strict_filter_fd >= 0) {
++		close(strict_filter_fd);
++		strict_filter_fd = -1;
++	}
++	free(strict_filter_cache);
++	strict_filter_cache = NULL;
++	strict_filter_clock = 1;
++	strict_filter_enabled = false;
++}
++
++/* ---- original fd_device code -------------------------------------------- */
++
+ static int read_fd(int socket) {
+ 	char iobuf;
+ 	struct iovec iov = {0};
+@@ -84,18 +337,22 @@
+ 	}
+ 
+ 	if(cmsgptr->cmsg_len != CMSG_LEN(sizeof(device_fd))) {
+-		logger(DEBUG_ALWAYS, LOG_ERR, "Wrong CMSG data length: %lu, expected %lu!",
+-		       (unsigned long)cmsgptr->cmsg_len, (unsigned long)CMSG_LEN(sizeof(device_fd)));
+-		return -1;
+-	}
+-
+-	return *(int *) CMSG_DATA(cmsgptr);
++		logger(DEBUG_ALWAYS, LOG_ERR, "Wrong CMSG length: %d, expected %d!",
++		       (int)cmsgptr->cmsg_len, (int)CMSG_LEN(sizeof(device_fd)));
++		return -1;
++	}
++
++	memcpy(&device_fd, CMSG_DATA(cmsgptr), sizeof(device_fd));
++	return device_fd;
+ }
+ 
+ static int receive_fd(struct unix_socket_addr socket_addr) {
+ 	int socketfd;
++	int result = -1;
+ 	int ret;
+-	int result;
++
++	if(socket_addr.size == 0)
++		return -1;
+ 
+ 	if((socketfd = socket(PF_UNIX, SOCK_STREAM, 0)) < 0) {
+ 		logger(DEBUG_ALWAYS, LOG_ERR, "Could not open stream socket (error %d)!", socketfd);
+@@ -166,12 +423,20 @@
+ 		return false;
+ 	}
+ 
++	if(!setup_strict_filter()) {
++		logger(DEBUG_ALWAYS, LOG_ERR, "Strict filter setup failed!");
++		close(device_fd);
++		device_fd = -1;
++		return false;
++	}
++
+ 	logger(DEBUG_ALWAYS, LOG_INFO, "fd/%d adapter set up.", device_fd);
+ 
+ 	return true;
+ }
+ 
+ static void close_device(void) {
++	close_strict_filter();
+ 	close(device_fd);
+ 	device_fd = -1;
+ }
+@@ -202,6 +467,25 @@
+ 	if(lenin <= 0) {
+ 		logger(DEBUG_ALWAYS, LOG_ERR, "Error while reading from fd/%d: %s!", device_fd, strerror(errno));
+ 		return false;
++	}
++
++	/*
++	 * Strict split-tunnel: drop packets whose owner is not allowed.
++	 *
++	 * IMPORTANT: must return true on drop. handle_device_data() treats false
++	 * as a device error and exits after 10 consecutive failures. Returning
++	 * true with packet->len = 0 makes route() exit early via checklength().
++	 */
++	if(strict_filter_enabled) {
++		struct strict_filter_key key;
++		bool ok = strict_filter_extract_key(DATA(packet) + ETH_HLEN, lenin, &key)
++		          && strict_filter_allow(&key);
++
++		if(!ok) {
++			logger(DEBUG_TRAFFIC, LOG_DEBUG, "Strict filter: dropped packet");
++			packet->len = 0;
++			return true;
++		}
+ 	}
+ 
+ 	uint16_t ethertype = get_ip_ethertype(packet);
