@@ -208,18 +208,26 @@ class StrictSplitTunnelGuard(
       return false
     }
 
+    // Same rule as the old NativePacketRelay: unresolved owner → deny.
+    // That is what blocks SO_BINDTODEVICE bypass from apps outside the VPN.
+    // System DNS (netd) usually resolves to a real UID and is allowed here.
     if (uid == Process.INVALID_UID) {
-      // Unknown / not covered by this VPN → deny (strict)
       return false
     }
 
     val packages = context.packageManager.getPackagesForUid(uid) ?: emptyArray()
-    if (packages.isEmpty()) return false
+
+    // System components (netd, etc.) often have no user-visible packages.
+    // Allow them so VPN DNS and other system traffic on the TUN still works.
+    if (packages.isEmpty()) {
+      return true
+    }
 
     return if (includeMode) {
       packages.any { it in allowedPackages }
     } else {
-      // Exclude mode (or both lists present): allow unless any package is disallowed
+      // Exclude mode (or both lists / force-on with empty lists):
+      // allow unless any package is explicitly disallowed.
       packages.none { it in disallowedPackages }
     }
   }
